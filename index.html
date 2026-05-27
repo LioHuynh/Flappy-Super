@@ -1,0 +1,877 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flappy Bird</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      background: linear-gradient(135deg, #0f172a, #1e293b);
+      font-family: Arial, Helvetica, sans-serif;
+      color: white;
+    }
+
+    .game-wrapper {
+      text-align: center;
+    }
+
+    h1 {
+      margin-bottom: 12px;
+      font-size: 2rem;
+      color: #facc15;
+      text-shadow: 3px 3px 0 #ef4444;
+    }
+
+    canvas {
+      background: linear-gradient(#7dd3fc, #bae6fd 60%, #86efac 60%, #22c55e);
+      border: 4px solid #ffffff;
+      border-radius: 16px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      display: block;
+    }
+
+    .info {
+      margin-top: 12px;
+      font-size: 0.95rem;
+      color: #dbeafe;
+      line-height: 1.5;
+    }
+
+    .button-row {
+      margin-top: 14px;
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    button {
+      padding: 10px 18px;
+      border: none;
+      border-radius: 999px;
+      background: #facc15;
+      color: #111827;
+      font-weight: bold;
+      cursor: pointer;
+      box-shadow: 0 6px 0 #ca8a04;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    button:active {
+      transform: translateY(4px);
+      box-shadow: 0 2px 0 #ca8a04;
+    }
+
+    .test-controls {
+      display: none;
+      flex-wrap: wrap;
+      max-width: 420px;
+    }
+
+    .test-controls.show {
+      display: flex;
+    }
+
+    .test-controls button {
+      background: #38bdf8;
+      box-shadow: 0 6px 0 #0369a1;
+    }
+
+    .test-controls button:active {
+      box-shadow: 0 2px 0 #0369a1;
+    }
+  </style>
+</head>
+<body>
+  <div class="game-wrapper">
+    <h1>Flappy Bird</h1>
+    <canvas id="gameCanvas" width="420" height="620"></canvas>
+    <p class="info">
+      Press <strong>Space</strong>, click, or tap to flap.<br>
+      Collect powers: 🕒 Slow Time, 🛡️ Shield, 🧲 Magnet, 🔥 Tiny Bird
+    </p>
+    <div class="button-row">
+      <button onclick="setRegularMode()">Regular Mode</button>
+      <button onclick="setTestMode()">Test Mode</button>
+    </div>
+
+    <div class="button-row test-controls" id="testControls">
+      <button onclick="activatePower('slowTime')">🕒 Slow</button>
+      <button onclick="activatePower('shield')">🛡️ Shield</button>
+      <button onclick="activatePower('magnet')">🧲 Magnet</button>
+      <button onclick="activatePower('tinyBird')">🔥 Tiny</button>
+      <button onclick="spawnTestPower()">Spawn Power</button>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const bird = {
+      x: 90,
+      y: 260,
+      radius: 18,
+      normalRadius: 18,
+      tinyRadius: 11,
+      velocity: 0,
+      gravity: 0.45,
+      jumpPower: -8.5
+    };
+
+    let pipes = [];
+    let powers = [];
+    let particles = [];
+    let score = 0;
+    let bestScore = Number(localStorage.getItem("flappyBestScore")) || 0;
+    let frame = 0;
+    let gameOver = false;
+    let gameStarted = false;
+    let countdownActive = false;
+    let countdownStartTime = 0;
+    let testMode = false;
+    let recentTestPowers = [];
+
+    const pipeWidth = 70;
+    const easyPipeGap = 205;
+    const minimumPipeGap = 125;
+    const normalPipeSpeed = 2.6;
+
+    function getDifficultyLevel() {
+      if (score >= 25) return 6;
+      if (score >= 20) return 5;
+      if (score >= 15) return 4;
+      if (score >= 10) return 3;
+      if (score >= 5) return 2;
+      return 1;
+    }
+
+    function getCurrentPipeGap() {
+      const gapByLevel = {
+        1: 205,
+        2: 185,
+        3: 165,
+        4: 150,
+        5: 138,
+        6: 125
+      };
+
+      return Math.max(minimumPipeGap, gapByLevel[getDifficultyLevel()]);
+    }
+
+    function getCurrentSpawnRate() {
+      const spawnRateByLevel = {
+        1: 115,
+        2: 105,
+        3: 98,
+        4: 90,
+        5: 84,
+        6: 78
+      };
+
+      return spawnRateByLevel[getDifficultyLevel()];
+    }
+
+    function getCurrentBaseSpeed() {
+      return normalPipeSpeed + (getDifficultyLevel() - 1) * 0.22;
+    }
+
+    const activePowers = {
+      slowTime: 0,
+      shield: 0,
+      magnet: 0,
+      tinyBird: 0
+    };
+
+    let nextPowerSpawnFrame = 360;
+    let activePowerOrder = [];
+    const maxActivePowers = 2;
+
+    function getActivePowerCount() {
+      return Object.values(activePowers).filter(timeLeft => timeLeft > 0).length;
+    }
+
+    function canSpawnPower() {
+      return powers.length === 0 && getActivePowerCount() < maxActivePowers;
+    }
+
+    function applyPower(powerName, duration) {
+      if (activePowers[powerName] <= 0 && getActivePowerCount() >= maxActivePowers) {
+        const oldestPower = activePowerOrder.shift();
+        if (oldestPower) {
+          activePowers[oldestPower] = 0;
+        }
+      }
+
+      activePowers[powerName] = duration;
+      activePowerOrder = activePowerOrder.filter(name => name !== powerName);
+      activePowerOrder.push(powerName);
+    }
+
+    function getPowerSpawnDelay() {
+      const delayByLevel = {
+        1: 420,
+        2: 390,
+        3: 360,
+        4: 330,
+        5: 300,
+        6: 270
+      };
+
+      return delayByLevel[getDifficultyLevel()];
+    }
+
+    const powerTypes = [
+      {
+        type: "slowTime",
+        emoji: "🕒",
+        label: "Slow Time",
+        color: "#38bdf8",
+        duration: 420
+      },
+      {
+        type: "shield",
+        emoji: "🛡️",
+        label: "Shield",
+        color: "#a78bfa",
+        duration: 520
+      },
+      {
+        type: "magnet",
+        emoji: "🧲",
+        label: "Magnet",
+        color: "#fb7185",
+        duration: 450
+      },
+      {
+        type: "tinyBird",
+        emoji: "🔥",
+        label: "Tiny Bird",
+        color: "#f97316",
+        duration: 430
+      }
+    ];
+
+    function currentPipeSpeed() {
+      const speed = getCurrentBaseSpeed();
+      return activePowers.slowTime > 0 ? speed * 0.45 : speed;
+    }
+
+    function currentGravity() {
+      return activePowers.slowTime > 0 ? bird.gravity * 0.8 : bird.gravity;
+    }
+
+    function currentJumpPower() {
+      return activePowers.slowTime > 0 ? bird.jumpPower * 0.82 : bird.jumpPower;
+    }
+
+    function drawBird() {
+      ctx.save();
+      ctx.translate(bird.x, bird.y);
+
+      if (activePowers.shield > 0) {
+        ctx.strokeStyle = "rgba(167, 139, 250, 0.85)";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, bird.radius + 10, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (activePowers.tinyBird > 0) {
+        ctx.scale(0.95, 0.95);
+      }
+
+      ctx.fillStyle = activePowers.tinyBird > 0 ? "#fde68a" : "#facc15";
+      ctx.beginPath();
+      ctx.arc(0, 0, bird.radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#f97316";
+      ctx.beginPath();
+      ctx.ellipse(-6, 7, bird.radius * 0.55, bird.radius * 0.35, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "white";
+      ctx.beginPath();
+      ctx.arc(bird.radius * 0.4, -bird.radius * 0.38, bird.radius * 0.33, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "black";
+      ctx.beginPath();
+      ctx.arc(bird.radius * 0.52, -bird.radius * 0.38, bird.radius * 0.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#fb923c";
+      ctx.beginPath();
+      ctx.moveTo(bird.radius - 1, -1);
+      ctx.lineTo(bird.radius + 16, 5);
+      ctx.lineTo(bird.radius - 1, 11);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawPipes() {
+      pipes.forEach(pipe => {
+        ctx.fillStyle = "#16a34a";
+        ctx.fillRect(pipe.x, 0, pipeWidth, pipe.topHeight);
+        ctx.fillRect(pipe.x, pipe.topHeight + pipe.gap, pipeWidth, canvas.height - pipe.topHeight - pipe.gap);
+
+        ctx.fillStyle = "#15803d";
+        ctx.fillRect(pipe.x - 5, pipe.topHeight - 22, pipeWidth + 10, 22);
+        ctx.fillRect(pipe.x - 5, pipe.topHeight + pipe.gap, pipeWidth + 10, 22);
+      });
+    }
+
+    function drawPowers() {
+      powers.forEach(power => {
+        ctx.save();
+        ctx.translate(power.x, power.y);
+        const pulse = Math.sin(frame * 0.12) * 3;
+
+        ctx.fillStyle = power.color;
+        ctx.globalAlpha = 0.25;
+        ctx.beginPath();
+        ctx.arc(0, 0, power.radius + 9 + pulse, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = power.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, power.radius + pulse * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.font = "22px Arial";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(power.emoji, 0, 1);
+        ctx.restore();
+      });
+    }
+
+    function drawParticles() {
+      particles.forEach(particle => {
+        ctx.globalAlpha = particle.life / particle.maxLife;
+        ctx.fillStyle = particle.color;
+        ctx.beginPath();
+        ctx.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      });
+    }
+
+    function drawPowerStatus() {
+      const statuses = [];
+
+      if (activePowers.slowTime > 0) statuses.push("🕒 Slow " + Math.ceil(activePowers.slowTime / 60) + "s");
+      if (activePowers.shield > 0) statuses.push("🛡️ Shield " + Math.ceil(activePowers.shield / 60) + "s");
+      if (activePowers.magnet > 0) statuses.push("🧲 Magnet " + Math.ceil(activePowers.magnet / 60) + "s");
+      if (activePowers.tinyBird > 0) statuses.push("🔥 Tiny " + Math.ceil(activePowers.tinyBird / 60) + "s");
+
+      ctx.textAlign = "left";
+      ctx.font = "bold 14px Arial";
+
+      statuses.forEach((text, index) => {
+        const y = 115 + index * 26;
+        ctx.fillStyle = "rgba(15, 23, 42, 0.65)";
+        ctx.fillRect(14, y - 17, 132, 22);
+        ctx.fillStyle = "white";
+        ctx.fillText(text, 22, y);
+      });
+    }
+
+    function drawClouds() {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.8)";
+      drawCloud(70, 90, 1);
+      drawCloud(260, 140, 0.8);
+      drawCloud(350, 70, 0.65);
+    }
+
+    function drawCloud(x, y, scale) {
+      ctx.beginPath();
+      ctx.arc(x, y, 18 * scale, 0, Math.PI * 2);
+      ctx.arc(x + 22 * scale, y - 8 * scale, 22 * scale, 0, Math.PI * 2);
+      ctx.arc(x + 48 * scale, y, 17 * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawGround() {
+      ctx.fillStyle = "#65a30d";
+      ctx.fillRect(0, canvas.height - 45, canvas.width, 45);
+
+      ctx.fillStyle = "#84cc16";
+      for (let i = 0; i < canvas.width; i += 28) {
+        ctx.beginPath();
+        ctx.moveTo(i, canvas.height - 45);
+        ctx.lineTo(i + 14, canvas.height - 65);
+        ctx.lineTo(i + 28, canvas.height - 45);
+        ctx.fill();
+      }
+    }
+
+    function drawScore() {
+      ctx.fillStyle = "white";
+      ctx.font = "bold 34px Arial";
+      ctx.textAlign = "center";
+      ctx.fillText(score, canvas.width / 2, 58);
+
+      ctx.font = "bold 16px Arial";
+      ctx.fillText("Best: " + bestScore, canvas.width / 2, 86);
+
+      if (!testMode) {
+        ctx.font = "bold 14px Arial";
+        ctx.fillText("Level " + getDifficultyLevel(), canvas.width / 2, 108);
+      } else {
+        ctx.font = "bold 14px Arial";
+        ctx.fillText("Test Mode", canvas.width / 2, 108);
+      }
+    }
+
+    function drawStartScreen() {
+      ctx.fillStyle = "rgba(15, 23, 42, 0.65)";
+      ctx.fillRect(35, 200, canvas.width - 70, 210);
+
+      ctx.fillStyle = "white";
+      ctx.font = "bold 28px Arial";
+      ctx.textAlign = "center";
+      ctx.fillText("Ready?", canvas.width / 2, 248);
+
+      ctx.font = "17px Arial";
+      ctx.fillText("Press Space, click, or tap", canvas.width / 2, 288);
+      ctx.fillText("to start the countdown", canvas.width / 2, 316);
+
+      ctx.font = "15px Arial";
+      ctx.fillText("Collect powers to survive longer", canvas.width / 2, 360);
+      ctx.fillText("Choose Regular Mode or Test Mode", canvas.width / 2, 386);
+    }
+
+    function drawCountdownScreen() {
+      const elapsed = Math.floor((Date.now() - countdownStartTime) / 1000);
+      const number = 3 - elapsed;
+
+      ctx.fillStyle = "rgba(15, 23, 42, 0.45)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = "#facc15";
+      ctx.font = "bold 90px Arial";
+      ctx.textAlign = "center";
+      ctx.fillText(number > 0 ? number : "GO!", canvas.width / 2, canvas.height / 2 - 20);
+
+      ctx.fillStyle = "white";
+      ctx.font = "bold 18px Arial";
+      ctx.fillText("Get ready...", canvas.width / 2, canvas.height / 2 + 35);
+    }
+
+    function drawGameOverScreen() {
+      ctx.fillStyle = "rgba(15, 23, 42, 0.75)";
+      ctx.fillRect(35, 200, canvas.width - 70, 200);
+
+      ctx.fillStyle = "#f87171";
+      ctx.font = "bold 32px Arial";
+      ctx.textAlign = "center";
+      ctx.fillText("Game Over", canvas.width / 2, 255);
+
+      ctx.fillStyle = "white";
+      ctx.font = "18px Arial";
+      ctx.fillText("Score: " + score, canvas.width / 2, 300);
+      ctx.fillText("Best: " + bestScore, canvas.width / 2, 330);
+      ctx.fillText("Press Space or click screen", canvas.width / 2, 350);
+
+      ctx.fillStyle = "#facc15";
+      ctx.fillRect(canvas.width / 2 - 70, 365, 140, 42);
+
+      ctx.strokeStyle = "#ca8a04";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(canvas.width / 2 - 70, 365, 140, 42);
+
+      ctx.fillStyle = "#111827";
+      ctx.font = "bold 18px Arial";
+      ctx.fillText("Restart", canvas.width / 2, 392);
+    }
+
+    function createPipe() {
+      const gap = getCurrentPipeGap();
+      const minTop = 70;
+      const maxTop = canvas.height - gap - 130;
+      const topHeight = Math.floor(Math.random() * (maxTop - minTop + 1)) + minTop;
+
+      pipes.push({
+        x: canvas.width,
+        topHeight,
+        gap,
+        passed: false
+      });
+    }
+
+    function activatePower(powerName) {
+      const selectedPower = powerTypes.find(power => power.type === powerName);
+
+      if (!selectedPower) return;
+
+      applyPower(powerName, selectedPower.duration);
+      powers = [];
+      nextPowerSpawnFrame = frame + getPowerSpawnDelay();
+      gameStarted = true;
+      gameOver = false;
+    }
+
+    function setTestMode() {
+      testMode = true;
+      gameStarted = true;
+      gameOver = false;
+      pipes = [];
+      powers = [];
+      document.getElementById("testControls").classList.add("show");
+    }
+
+    function setRegularMode() {
+      testMode = false;
+      document.getElementById("testControls").classList.remove("show");
+      restartGame();
+      startCountdown();
+    }
+
+    function getRandomTestPower() {
+      const availablePowers = powerTypes.filter(power => !recentTestPowers.includes(power.type));
+      const powerList = availablePowers.length > 0 ? availablePowers : powerTypes;
+      const selectedPower = powerList[Math.floor(Math.random() * powerList.length)];
+
+      recentTestPowers.push(selectedPower.type);
+
+      if (recentTestPowers.length > 2) {
+        recentTestPowers.shift();
+      }
+
+      return selectedPower;
+    }
+
+    function spawnTestPower() {
+      const selectedPower = getRandomTestPower();
+
+      if (!canSpawnPower()) return;
+
+      powers.push({
+        ...selectedPower,
+        x: bird.x + 150,
+        y: bird.y,
+        targetY: bird.y,
+        floatAngle: Math.random() * Math.PI * 2,
+        floatSpeed: 0.08 + Math.random() * 0.04,
+        radius: 17
+      });
+
+      gameStarted = true;
+      gameOver = false;
+    }
+
+    function createPower() {
+      const selectedPower = powerTypes[Math.floor(Math.random() * powerTypes.length)];
+      const y = Math.floor(Math.random() * (canvas.height - 190)) + 95;
+
+      powers.push({
+        ...selectedPower,
+        x: canvas.width + 30,
+        y,
+        targetY: y,
+        floatAngle: Math.random() * Math.PI * 2,
+        floatSpeed: 0.08 + Math.random() * 0.04,
+        radius: 17
+      });
+    }
+
+    function createCollectParticles(power) {
+      for (let i = 0; i < 18; i++) {
+        particles.push({
+          x: power.x,
+          y: power.y,
+          vx: (Math.random() - 0.5) * 5,
+          vy: (Math.random() - 0.5) * 5,
+          size: Math.random() * 4 + 2,
+          color: power.color,
+          life: 35,
+          maxLife: 35
+        });
+      }
+    }
+
+    function updateBird() {
+      bird.radius = activePowers.tinyBird > 0 ? bird.tinyRadius : bird.normalRadius;
+      bird.velocity += currentGravity();
+      bird.y += bird.velocity;
+
+      if (bird.y - bird.radius <= 0) {
+        bird.y = bird.radius + 2;
+        bird.velocity = 1.5;
+      }
+
+      if (bird.y + bird.radius >= canvas.height - 45) {
+        if (activePowers.shield > 0) {
+          activePowers.shield = 0;
+          bird.y = canvas.height - 47 - bird.radius;
+          bird.velocity = -4;
+        } else {
+          endGame();
+        }
+      }
+    }
+
+    function updatePipes() {
+      if (!testMode && frame % getCurrentSpawnRate() === 0) {
+        createPipe();
+      }
+
+      pipes.forEach(pipe => {
+        pipe.x -= currentPipeSpeed();
+
+        if (!pipe.passed && pipe.x + pipeWidth < bird.x) {
+          score++;
+          pipe.passed = true;
+        }
+      });
+
+      pipes = pipes.filter(pipe => pipe.x + pipeWidth > -20);
+    }
+
+    function updatePowers() {
+      if (!testMode && frame >= nextPowerSpawnFrame && canSpawnPower()) {
+        createPower();
+        nextPowerSpawnFrame = frame + getPowerSpawnDelay();
+      }
+
+      if (testMode && frame >= nextPowerSpawnFrame && canSpawnPower()) {
+        spawnTestPower();
+        nextPowerSpawnFrame = frame + 180;
+      }
+
+      powers.forEach(power => {
+        power.x -= currentPipeSpeed();
+
+        // Power movement: float up and down, while softly following the bird's height.
+        power.floatAngle += power.floatSpeed;
+        power.targetY += (bird.y - power.targetY) * 0.018;
+        power.y += (power.targetY + Math.sin(power.floatAngle) * 28 - power.y) * 0.08;
+        power.y = Math.max(70, Math.min(canvas.height - 95, power.y));
+
+        if (activePowers.magnet > 0) {
+          const dx = bird.x - power.x;
+          const dy = bird.y - power.y;
+          const distance = Math.sqrt(dx * dx + dy * dy);
+
+          if (distance < 150) {
+            power.x += dx * 0.045;
+            power.y += dy * 0.045;
+          }
+        }
+      });
+
+      powers = powers.filter(power => power.x + power.radius > -20);
+    }
+
+    function updateParticles() {
+      particles.forEach(particle => {
+        particle.x += particle.vx;
+        particle.y += particle.vy;
+        particle.life--;
+      });
+
+      particles = particles.filter(particle => particle.life > 0);
+    }
+
+    function updateActivePowers() {
+      Object.keys(activePowers).forEach(powerName => {
+        if (activePowers[powerName] > 0) {
+          activePowers[powerName]--;
+        }
+      });
+
+      activePowerOrder = activePowerOrder.filter(powerName => activePowers[powerName] > 0);
+    }
+
+    function checkCollisions() {
+      pipes.forEach(pipe => {
+        const birdLeft = bird.x - bird.radius;
+        const birdRight = bird.x + bird.radius;
+        const birdTop = bird.y - bird.radius;
+        const birdBottom = bird.y + bird.radius;
+
+        const pipeLeft = pipe.x;
+        const pipeRight = pipe.x + pipeWidth;
+        const topPipeBottom = pipe.topHeight;
+        const bottomPipeTop = pipe.topHeight + pipe.gap;
+
+        const hitPipeX = birdRight > pipeLeft && birdLeft < pipeRight;
+        const hitTopPipe = birdTop < topPipeBottom;
+        const hitBottomPipe = birdBottom > bottomPipeTop;
+
+        if (hitPipeX && (hitTopPipe || hitBottomPipe)) {
+          if (activePowers.shield > 0) {
+            activePowers.shield = 0;
+            pipe.x -= 90;
+            bird.velocity = -5;
+          } else {
+            endGame();
+          }
+        }
+      });
+
+      powers.forEach(power => {
+        const dx = bird.x - power.x;
+        const dy = bird.y - power.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+
+        if (distance < bird.radius + power.radius) {
+          applyPower(power.type, power.duration);
+          nextPowerSpawnFrame = frame + getPowerSpawnDelay();
+          createCollectParticles(power);
+          power.collected = true;
+        }
+      });
+
+      powers = powers.filter(power => !power.collected);
+    }
+
+    function startCountdown() {
+      if (testMode) {
+        gameStarted = true;
+        return;
+      }
+
+      countdownActive = true;
+      countdownStartTime = Date.now();
+      gameStarted = false;
+      bird.velocity = 0;
+      pipes = [];
+      powers = [];
+    }
+
+    function flap() {
+      if (gameOver) {
+        restartGame();
+        return;
+      }
+
+      if (!gameStarted && !countdownActive) {
+        startCountdown();
+        return;
+      }
+
+      if (countdownActive) {
+        return;
+      }
+
+      gameStarted = true;
+      bird.velocity = currentJumpPower();
+    }
+
+    function endGame() {
+      gameOver = true;
+      gameStarted = false;
+
+      if (score > bestScore) {
+        bestScore = score;
+        localStorage.setItem("flappyBestScore", bestScore);
+      }
+    }
+
+    function restartGame() {
+      bird.y = 260;
+      bird.velocity = 0;
+      bird.radius = bird.normalRadius;
+      pipes = [];
+      powers = [];
+      particles = [];
+      score = 0;
+      frame = 0;
+      nextPowerSpawnFrame = 360;
+      gameOver = false;
+      gameStarted = false;
+      countdownActive = false;
+      countdownStartTime = 0;
+
+      Object.keys(activePowers).forEach(powerName => {
+        activePowers[powerName] = 0;
+      });
+      activePowerOrder = [];
+
+      if (testMode) {
+        pipes = [];
+        gameStarted = true;
+      }
+    }
+
+    function clearCanvas() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function gameLoop() {
+      clearCanvas();
+      drawClouds();
+      drawPipes();
+      drawPowers();
+      drawParticles();
+      drawGround();
+      drawBird();
+      drawScore();
+      drawPowerStatus();
+
+      if (!gameStarted && !gameOver && !countdownActive) {
+        drawStartScreen();
+      }
+
+      if (countdownActive && !gameOver) {
+        bird.y = 260 + Math.sin(Date.now() / 180) * 10;
+        bird.velocity = 0;
+        drawCountdownScreen();
+
+        if (Date.now() - countdownStartTime >= 3000) {
+          countdownActive = false;
+          gameStarted = true;
+          bird.velocity = currentJumpPower() * 0.35;
+        }
+      }
+
+      if (gameStarted && !gameOver) {
+        updateActivePowers();
+        updateBird();
+        updatePipes();
+        updatePowers();
+        updateParticles();
+        checkCollisions();
+        frame++;
+      }
+
+      if (gameOver) {
+        drawGameOverScreen();
+      }
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    document.addEventListener("keydown", event => {
+      if (event.code === "Space") {
+        event.preventDefault();
+        flap();
+      }
+    });
+
+    canvas.addEventListener("click", flap);
+    canvas.addEventListener("touchstart", event => {
+      event.preventDefault();
+      flap();
+    });
+
+    gameLoop();
+  </script>
+</body>
+</html>
